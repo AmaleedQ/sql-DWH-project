@@ -1,0 +1,127 @@
+/*
+===============================================================================
+Data Quality & Cleaning Checks - Bronze Layer (bronez.crm_cust_info)
+===============================================================================
+Script Purpose:
+    This script performs data quality checks and cleanup operations on the 
+    'bronez.crm_cust_info' table, including:
+    1. Identifying NULL or duplicate Primary Keys (cst_id).
+    2. Inspecting and handling missing values (NULLs).
+    3. Removing exact duplicate rows and outdated records.
+    4. Preparing a clean, deduplicated dataset for the Silver Layer.
+
+Usage Notes:
+    - Run each section step-by-step during data exploration.
+    - Review SELECT outputs before executing DELETE or UPDATE statements.
+===============================================================================
+*/
+
+USE DataWearhouse;
+GO
+
+-- ============================================================================
+-- 1. DATA QUALITY CHECKS: Duplicates & NULL Primary Keys
+-- ============================================================================
+
+-- Find duplicate or NULL customer IDs (Primary Key check)
+SELECT
+    cst_id,
+    COUNT(*) AS record_count
+FROM bronez.crm_cust_info
+GROUP BY cst_id
+HAVING COUNT(*) > 1 OR cst_id IS NULL;
+GO
+
+-- Inspect specific customer records and rank by latest creation date
+SELECT *
+FROM (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY cst_id 
+            ORDER BY cst_create_date DESC
+        ) AS flag_last
+    FROM bronez.crm_cust_info
+    WHERE cst_id = 29483
+) t
+WHERE flag_last != 1;
+GO
+
+-- ============================================================================
+-- 2. DATA CLEANING: Remove Invalid / NULL Primary Keys
+-- ============================================================================
+
+-- Delete rows where Primary Key (cst_id) is NULL
+DELETE FROM bronez.crm_cust_info
+WHERE cst_id IS NULL;
+GO
+
+-- ============================================================================
+-- 3. DATA CLEANING: Remove Duplicate Records
+-- ============================================================================
+
+-- Remove exact duplicate rows across all columns
+WITH cte_exact_duplicates AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY
+                cst_id,
+                cst_key,
+                cst_firstname,
+                cst_lastname,
+                cst_marital_status,
+                cst_gndr,
+                cst_create_date
+            ORDER BY cst_id
+        ) AS rn
+    FROM bronez.crm_cust_info
+)
+DELETE FROM cte_exact_duplicates
+WHERE rn > 1;
+GO
+
+-- Keep only the most recent record per customer (remove older versions)
+WITH cte_outdated_records AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY cst_id 
+            ORDER BY cst_create_date DESC, cst_gndr DESC
+        ) AS flag_last
+    FROM bronez.crm_cust_info
+    WHERE cst_id IS NOT NULL
+)
+DELETE FROM cte_outdated_records
+WHERE flag_last != 1;
+GO
+
+-- ============================================================================
+-- 4. DATA IMPUTATION & TRANSFORMATION (Preview for Silver Layer)
+-- ============================================================================
+
+-- Fill missing values using existing customer records or default placeholders ('n/a')
+SELECT
+    cst_id,
+    cst_key,
+    COALESCE(TRIM(cst_firstname), 'n/a') AS cst_firstname,
+    COALESCE(
+        TRIM(cst_lastname),
+        MAX(TRIM(cst_lastname)) OVER (PARTITION BY cst_id),
+        'n/a'
+    ) AS cst_lastname,
+    COALESCE(TRIM(cst_marital_status), 'n/a') AS cst_marital_status,
+    COALESCE(TRIM(cst_gndr), 'n/a') AS cst_gndr,
+    cst_create_date
+FROM (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY cst_id 
+            ORDER BY cst_create_date DESC
+        ) AS flag_last
+    FROM bronez.crm_cust_info
+    WHERE cst_id IS NOT NULL
+) t
+WHERE flag_last = 1;
+GO
